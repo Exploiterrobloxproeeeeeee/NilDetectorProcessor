@@ -1,0 +1,285 @@
+-- Services
+local Workspace = game:GetService("Workspace")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+
+-- Local Player References
+local localPlayer = Players.LocalPlayer
+local character = localPlayer.Character or localPlayer.CharacterAdded:Wait()
+
+-- AUTOMATIC LIGHTING SETUP
+local flashCorrection = Lighting:FindFirstChild("FlashCorrection")
+if not flashCorrection then
+	flashCorrection = Instance.new("ColorCorrectionEffect")
+	flashCorrection.Name = "FlashCorrection"
+	flashCorrection.Parent = Lighting
+end
+
+-- Find or create the Normal Sky
+local normalSky = Lighting:FindFirstChild("NormalSky") 
+if not normalSky then
+	normalSky = Lighting:FindFirstChildOfClass("Sky")
+	if normalSky then
+		normalSky.Name = "NormalSky"
+	else
+		normalSky = Instance.new("Sky")
+		normalSky.Name = "NormalSky"
+		normalSky.Parent = Lighting
+	end
+end
+
+-- Create the Eerie Sky directly in memory
+local eerieSky = Instance.new("Sky")
+eerieSky.Name = "EerieSky"
+eerieSky.SkyboxBk = "rbxassetid://0" 
+eerieSky.SkyboxDn = "rbxassetid://0"
+eerieSky.SkyboxFt = "rbxassetid://0"
+eerieSky.SkyboxLf = "rbxassetid://0"
+eerieSky.SkyboxRt = "rbxassetid://0"
+eerieSky.SkyboxUp = "rbxassetid://0"
+
+-- Save Original Lighting Settings to Restore Later
+local originalFogColor = Lighting.FogColor
+local originalFogEnd = Lighting.FogEnd
+local originalFogStart = Lighting.FogStart
+
+local originalAtmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
+local originalAtmoColor = Color3.new(1,1,1)
+local originalAtmoDecay = Color3.new(1,1,1)
+
+if originalAtmosphere then
+	pcall(function()
+		originalAtmoColor = originalAtmosphere.Color
+		originalAtmoDecay = originalAtmosphere.Decay
+	end)
+end
+
+-- Re-reference character if the player dies/respawns
+localPlayer.CharacterAdded:Connect(function(newCharacter)
+	character = newCharacter
+end)
+
+-- Configuration Variables
+local TARGET_NAME = "Nil Detector"
+local START_DISTANCE = 50      
+local STOP_DISTANCE = 5        
+local APPROACH_SPEED = 1.25
+local LOOK_ANGLE_THRESHOLD = 0.7 
+
+-- State Variable to prevent overlapping triggers
+local isRunning = false
+
+-- Function to check if the character's HEAD is facing the part
+local function isHeadLookingAt(part)
+	if not character then return false end
+	local head = character:FindFirstChild("Head")
+	if not head then return false end
+	
+	local headLookDirection = head.CFrame.LookVector
+	local directionToPart = (part.Position - head.Position).Unit
+	local dotProduct = headLookDirection:Dot(directionToPart)
+	
+	if dotProduct < LOOK_ANGLE_THRESHOLD then 
+		return false 
+	end
+	
+	-- Raycast Check
+	local raycastParams = RaycastParams.new()
+	raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+	raycastParams.FilterDescendantsInstances = {character}
+	
+	local rayDirection = part.Position - head.Position
+	local raycastResult = Workspace:Raycast(head.Position, rayDirection, raycastParams)
+	
+	if not raycastResult or raycastResult.Instance == part or raycastResult.Instance:IsDescendantOf(part) then
+		return true
+	end
+	
+	return false
+end
+
+-- Helper function to safely tween lighting properties
+local function tweenLighting(properties, duration)
+	local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut)
+	local tween = TweenService:Create(Lighting, tweenInfo, properties)
+	tween:Play()
+	return tween
+end
+
+-- Helper function to smoothly fade out the Nil Detector object
+local function fadeOutDetector(detector, duration)
+	if not detector then return end
+	local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+	
+	if detector:IsA("BasePart") then
+		TweenService:Create(detector, tweenInfo, {Transparency = 1}):Play()
+	elseif detector:IsA("Model") then
+		for _, desc in ipairs(detector:GetDescendants()) do
+			if desc:IsA("BasePart") then
+				TweenService:Create(desc, tweenInfo, {Transparency = 1}):Play()
+			end
+		end
+	end
+end
+
+-- Core Logic Function
+local function handleNilDetector(detector)
+	if isRunning then return end
+	isRunning = true
+	
+	-- 1. Wait for character and torso to exist
+	local torso = character:WaitForChild("Torso", 5) or character:WaitForChild("UpperTorso", 5)
+	if not torso then 
+		isRunning = false
+		return 
+	end
+	
+	-- 2. Create EntityNil1
+	local tallPart = Instance.new("Part")
+	tallPart.Name = "EntityNil1"
+	tallPart.Size = Vector3.new(4, 25, 4)
+	tallPart.BrickColor = BrickColor.new("Really black")
+	tallPart.Material = Enum.Material.Neon
+	tallPart.Anchored = true
+	tallPart.CanCollide = false
+	
+	-- Position it 50 studs directly behind the torso
+	local spawnCFrame = torso.CFrame * CFrame.new(0, 0, START_DISTANCE)
+	tallPart.CFrame = spawnCFrame
+	tallPart.Parent = Workspace
+	
+	-- Swap skyboxes
+	eerieSky.Parent = Lighting
+	
+	-- Phase 1: Fade into a dark night sky with fog all around during the approach
+	local approachDuration = (START_DISTANCE - STOP_DISTANCE) / APPROACH_SPEED
+	local darkNightColor = Color3.fromRGB(15, 15, 20)
+	
+	tweenLighting({
+		FogColor = darkNightColor,
+		FogStart = 0,
+		FogEnd = 60
+	}, approachDuration)
+	
+	if originalAtmosphere then
+		pcall(function()
+			TweenService:Create(originalAtmosphere, TweenInfo.new(approachDuration), {
+				Color = darkNightColor,
+				Decay = darkNightColor
+			}):Play()
+		end)
+	end
+	
+	-- 3. Approach Phase Loop
+	local currentDistanceBehind = START_DISTANCE
+	local movementConnection
+	
+	movementConnection = RunService.Heartbeat:Connect(function(deltaTime)
+		if not torso or not torso.Parent then
+			movementConnection:Disconnect()
+			tallPart:Destroy()
+			eerieSky.Parent = nil
+			isRunning = false
+			return
+		end
+		
+		currentDistanceBehind = currentDistanceBehind - (APPROACH_SPEED * deltaTime)
+		tallPart.CFrame = torso.CFrame * CFrame.new(0, 0, currentDistanceBehind)
+		
+		-- Check if it reached 5 studs
+		if currentDistanceBehind <= STOP_DISTANCE then
+			movementConnection:Disconnect()
+			
+			-- 4. Detachment Phase: Freeze in place, fade atmosphere to dark red misty eerie theme
+			local fadeRedTime = 4
+			local darkRedColor = Color3.fromRGB(45, 5, 5)
+			
+			tweenLighting({
+				FogColor = darkRedColor,
+				FogEnd = 35
+			}, fadeRedTime)
+			
+			if originalAtmosphere then
+				pcall(function()
+					TweenService:Create(originalAtmosphere, TweenInfo.new(fadeRedTime), {
+						Color = darkRedColor,
+						Decay = darkRedColor
+					}):Play()
+				end)
+			end
+			
+			task.spawn(function()
+				-- 5. Wait for the player's HEAD to face it
+				while true do
+					task.wait(0.1)
+					if isHeadLookingAt(tallPart) then
+						break
+					end
+				end
+				
+				-- 6. Stare down phase (3 seconds)
+				task.wait(1.24)
+				
+				-- 7. The Flash & Fade Sequence
+				tallPart:Destroy() -- Vaporize entity
+				
+				-- Begin slowly fading out the Nil Detector over the entire duration of the flash sequence (0.2s)
+				fadeOutDetector(detector, 0.2)
+				
+				-- Flash White (0.1s)
+				flashCorrection.Brightness = 1
+				flashCorrection.Contrast = 2
+				flashCorrection.TintColor = Color3.fromRGB(255, 255, 255)
+				task.wait(0.1)
+				
+				-- Flash Dark Grey (0.1s)
+				flashCorrection.Brightness = -0.5
+				flashCorrection.Contrast = 1
+				flashCorrection.TintColor = Color3.fromRGB(40, 40, 40)
+				task.wait(0.1)
+				
+				-- Hard delete the Nil Detector asset now that it is completely invisible
+				if detector and detector.Parent then
+					detector:Destroy()
+				end
+				
+				-- Everything INSTANTLY back to normal
+				flashCorrection.Brightness = 0
+				flashCorrection.Contrast = 0
+				flashCorrection.TintColor = Color3.fromRGB(255, 255, 255)
+				
+				Lighting.FogColor = originalFogColor
+				Lighting.FogStart = originalFogStart
+				Lighting.FogEnd = originalFogEnd
+				
+				if originalAtmosphere then
+					pcall(function()
+						originalAtmosphere.Color = originalAtmoColor
+						originalAtmosphere.Decay = originalAtmoDecay
+					end)
+				end
+				
+				-- Remove EerieSky to let NormalSky show again
+				eerieSky.Parent = nil
+				
+				-- 8. Reset state loop for future Nil Detectors
+				isRunning = false
+			end)
+		end
+	end)
+end
+
+-- Scan workspace for pre-existing "Nil Detector" objects on startup
+local existingDetector = Workspace:FindFirstChild(TARGET_NAME)
+if existingDetector then
+	task.spawn(handleNilDetector, existingDetector)
+end
+
+-- Listen for new "Nil Detector" instances being added to the Workspace
+Workspace.ChildAdded:Connect(function(child)
+	if child.Name == TARGET_NAME then
+		handleNilDetector(child)
+	end
+end)
